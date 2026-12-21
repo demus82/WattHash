@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WattHash.Core/WattHash.Core.csproj" />
+    <Project Path="src/WattHash/WattHash.csproj" />
+  </Folder>
+</Solution>
