@@ -34,6 +34,8 @@ public sealed class MiningController : IDisposable
 
     private Mode _mode = Mode.Stopped;
     private bool _failed;
+    private bool _restoreLeftPending;
+    private bool _captureAtStart;        // the driver didn't answer when the snapshot was due, and no foreign miner was seen since
 
     /// <summary>The controller's belief that its miner runs; cleared by whichever sees the exit first.</summary>
     private bool _minerRunning;
@@ -97,8 +99,7 @@ public sealed class MiningController : IDisposable
         {
             if (CanRecapture(FindForeign()))
             {
-                _d.Snapshots.Capture();
-                captured = true;
+                captured = _d.Snapshots.Capture();
             }
             else
             {
@@ -150,11 +151,12 @@ public sealed class MiningController : IDisposable
         {
             var leftover = _d.Snapshots.RestorePending;
             await FullRestoreAsync().ConfigureAwait(false);
-            if (leftover) _infoText = "Restored GPU settings left over from the last session";
+            // A restore that kept the marker (the NVIDIA driver didn't start) put nothing back: its warning says so.
+            if (leftover && !_d.Snapshots.RestorePending) _infoText = "Restored GPU settings left over from the last session";
         }
         else
         {
-            _d.Snapshots.Capture();
+            _captureAtStart = !_d.Snapshots.Capture();
         }
 
         _d.Prices.PricesChanged += OnPricesChanged;
@@ -205,6 +207,7 @@ public sealed class MiningController : IDisposable
         ClearWarning(UiWarningKind.MinerFailing);
         ClearWarning(UiWarningKind.MinerStartFailed);
         CancelRestart();
+        _restoreLeftPending = false;
         _d.Log.Info("Stop pressed");
         await StopMinerAsync().ConfigureAwait(false);
         await RecheckCoreAsync().ConfigureAwait(false);
@@ -244,6 +247,7 @@ public sealed class MiningController : IDisposable
         {
             _mode = Mode.Stopped;
             _failed = false;
+            _restoreLeftPending = false;   // a restore left over now waits only for that miner to go
             CancelRestart();
             return false;
         }
@@ -286,6 +290,7 @@ public sealed class MiningController : IDisposable
             var now = Now;
             var table = Table();
             RefreshWarnings(now, table);
+            CaptureIfLaunchCouldNot();
 
             switch (_mode)
             {
@@ -365,7 +370,9 @@ public sealed class MiningController : IDisposable
         {
             _d.Log.Warn($"Miner could not start: {ex.Message}");
             SetWarning(UiWarningKind.MinerStartFailed, $"Miner could not start: {ex.Message}");
-            if (!_limiter.RecordCrashAndCanRestart()) GiveUp();
+            // Retried like a crash, so the third failure within 10 minutes reaches Failed (and its notification).
+            if (_limiter.RecordCrashAndCanRestart()) ArmRestart();
+            else GiveUp();
             return false;
         }
 
@@ -464,10 +471,14 @@ public sealed class MiningController : IDisposable
     private async Task SettleAsync()
     {
         if (_closed || _minerRunning || _d.Miner.IsRunning || _restartTimer is not null || _mode == Mode.Override) return;
-        if (_mode == Mode.Stopped && !_d.Snapshots.RestorePending) return;
+        if (_mode == Mode.Stopped && (!_d.Snapshots.RestorePending || _restoreLeftPending)) return;
         if (FindForeign().Count > 0)
         {
-            if (_mode == Mode.Stopped) SetWarning(UiWarningKind.RestorePending, RestorePendingText);
+            if (_mode == Mode.Stopped)
+            {
+                SetWarning(UiWarningKind.RestorePending, RestorePendingText);
+                ClearWarning(UiWarningKind.RestoreFailed);
+            }
             return;
         }
 
@@ -484,15 +495,34 @@ public sealed class MiningController : IDisposable
         }
     }
 
+    /// <summary>
+    /// The driver didn't answer at launch and there is no older snapshot: taken now, before WattHash's first GPU write.
+    /// Once the marker is set or a foreign miner was seen, the card may hold a miner's values, so it is too late.
+    /// </summary>
+    private void CaptureIfLaunchCouldNot()
+    {
+        if (!_captureAtStart || _mode == Mode.Stopped || _minerRunning) return;
+        if (!_d.Snapshots.HasSnapshot && !_d.Snapshots.RestorePending) _captureAtStart = !_d.Snapshots.Capture();
+    }
+
     /// <summary>To the snapshot, or to the driver defaults when there is none (then the first snapshot is taken).</summary>
     private async Task FullRestoreAsync()
     {
         var mode = _d.Snapshots.HasSnapshot ? RestoreMode.ToSnapshot : RestoreMode.ToDriverDefaults;
-        Apply(await _d.Restore.RestoreAsync(mode).ConfigureAwait(false));
+        try
+        {
+            Apply(await _d.Restore.RestoreAsync(mode).ConfigureAwait(false));
+        }
+        finally
+        {
+            // The restore kept the marker (not every card was put back) or threw: Stop, Exit or the next launch tries again, not every recheck.
+            _restoreLeftPending = _d.Snapshots.RestorePending;
+            if (_restoreLeftPending) SetWarning(UiWarningKind.RestoreFailed, "GPU settings not restored — press Stop to try again (see log)");
+        }
         ClearWarning(UiWarningKind.RestorePending);
         _gpu = GpuMode.System;
         _gpuSinceUtc = Now;
-        if (mode == RestoreMode.ToDriverDefaults && !_d.Snapshots.RestorePending) _d.Snapshots.Capture();
+        if (mode == RestoreMode.ToDriverDefaults && !_d.Snapshots.RestorePending) _captureAtStart = !_d.Snapshots.Capture();
     }
 
     private void Apply(RestoreReport report)
@@ -572,19 +602,21 @@ public sealed class MiningController : IDisposable
             _mode, _failed, _minerRunning, _gpu, _gpuSinceUtc, ComposeStatus(now, table), _infoText,
             _warnings.Select(w => new UiWarning(w.Key, w.Value)).ToList(),
             Dashboard.Build(now, table), _d.Prices.Status, _lastReport, _stats.Runtime, _stats.Downtime,
-            CanRecapture(_foreign));
+            CanRecapture(_foreign), CanRetryRestore: _mode == Mode.Stopped && _restoreLeftPending);
     }
 
     private string ComposeStatus(DateTimeOffset now, PriceTable table)
     {
         if (_mode == Mode.Stopped) return "Stopped";
         if (_minerRunning) return _mode == Mode.Override ? "Mining (override)" : "Mining (auto)";
-        if (_restartTimer is not null) return $"Miner exited — restarting in {RestartDelay.TotalSeconds:0} s";
-        if (_failed) return "Failed — the miner stopped after 3 crashes; press Start to retry";
+        if (_restartTimer is not null)
+            return _warnings.ContainsKey(UiWarningKind.MinerStartFailed)
+                ? $"Miner could not start — retrying in {RestartDelay.TotalSeconds:0} s"
+                : $"Miner exited — restarting in {RestartDelay.TotalSeconds:0} s";
+        if (_failed) return "Failed — the miner failed 3 times; press Start to retry";
         if (_warnings.ContainsKey(UiWarningKind.ForeignMinerRunning) && _foreign.Count > 0)
             return $"Waiting — another miner is running ({_foreign[0].ExePath})";
         if (_warnings.ContainsKey(UiWarningKind.MinerMissing)) return "Waiting — miner missing";
-        if (_warnings.ContainsKey(UiWarningKind.MinerStartFailed)) return "Waiting — the miner could not start";
         if (_mode == Mode.Override) return "Override — starting the miner";
         if (!table.ThresholdSet) return "Waiting — set a price threshold";
         return RunRule.NextStart(now, table) is { } next && next > now
@@ -606,8 +638,12 @@ public sealed class MiningController : IDisposable
 
     private bool ExeMissing(MinerProfile profile) => ProfileValidator.Check(profile, _d.FileExists).Contains(ProfileIssue.ExeMissing);
 
-    private IReadOnlyList<ForeignMiner> FindForeign() =>
+    private IReadOnlyList<ForeignMiner> FindForeign()
+    {
         _foreign = _d.Foreign.Find(_d.Settings().Profiles.Select(p => p.ExePath));
+        if (_foreign.Count > 0) _captureAtStart = false;   // it may leave its own limits on the card
+        return _foreign;
+    }
 
     private static string Describe(decimal? total) => total is { } t ? $"{t:0.###} c/kWh" : "without a price";
 

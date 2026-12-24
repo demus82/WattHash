@@ -13,8 +13,6 @@ namespace WattHash;
 /// </summary>
 internal sealed class MainForm : Form
 {
-    private const int TextWidth = 520;
-
     private readonly AppServices _s;
     private readonly TrayController _tray;
     private readonly System.Windows.Forms.Timer _clock = new() { Interval = 1000 };
@@ -22,24 +20,13 @@ internal sealed class MainForm : Form
     private DateTimeOffset? _paintedSlotUtc;
 
     private readonly ComboBox _profile = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, DisplayMember = nameof(MinerProfile.Name) };
-    private readonly Label _nowCaption = NewLabel();
-    private readonly Label _nowPrice = NewLabel();
-    private readonly Label _nowVerdict = NewLabel();
-    private readonly Label _nextSlotPrice = NewLabel();
-    private readonly Label _nextHourCaption = NewLabel();
-    private readonly Label _nextHourPrice = NewLabel();
-    private readonly Label _cheapWindow = NewLabel();
-    private readonly Label _status = NewLabel(TextWidth);
-    private readonly Label _pricesLine = NewLabel(TextWidth);
-    private readonly Label _info = NewLabel(TextWidth);
-    private readonly FlowLayoutPanel _warnings = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0, 6, 0, 0) };
+    private readonly StatusPanel _panel = new();
     private readonly Button _start = NewButton("Start");
     private readonly Button _stop = NewButton("Stop");
     private readonly Button _override = NewButton("Override");
     private readonly Button _settings = NewButton("Settings");
     private readonly Button _exit = NewButton("Exit");
 
-    private IReadOnlyList<UiWarning> _shownWarnings = [];
     private bool _populatingProfiles;
     private bool _exiting;
     private Task? _exitWork;
@@ -47,17 +34,22 @@ internal sealed class MainForm : Form
     public MainForm(AppServices services, WinFormsPrompt prompt, TrayNotifier notifier)
     {
         _s = services;
+
+        // Sizes below are at 96 DPI. The form scales them to the display on its first layout, so that waits until all is in place.
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "WattHash";
         Icon = SystemIcons.Application;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        AutoScaleMode = AutoScaleMode.Dpi;
         AutoSize = true;
         AutoSizeMode = AutoSizeMode.GrowAndShrink;
         StartPosition = FormStartPosition.CenterScreen;
         Padding = new Padding(10);
 
         BuildLayout();
+        ResumeLayout();
 
         _tray = new TrayController(ShowAndActivate, () => _ = StartAuto(), () => _ = StopMining(), () => _ = OverrideNow(), ExitApp);
         prompt.Attach(this);
@@ -68,6 +60,7 @@ internal sealed class MainForm : Form
         _override.Click += async (_, _) => await OverrideNow();
         _settings.Click += (_, _) => OpenSettings();
         _exit.Click += (_, _) => ExitApp();
+        _panel.BrowseRequested += async () => await BrowseForMissingMiner();
         _profile.SelectedIndexChanged += async (_, _) => await OnProfileSelected();
         _clock.Tick += (_, _) => Render();
         VisibleChanged += (_, _) =>
@@ -89,7 +82,8 @@ internal sealed class MainForm : Form
 
     public static bool CanStart(ControllerState s) => s.Mode != Mode.Auto || s.Failed;
 
-    public static bool CanStop(ControllerState s) => s.Mode != Mode.Stopped || s.MinerRunning;
+    /// <summary>Also while stopped, when the last GPU restore didn't reach every card: Stop tries it again (spec §7.8).</summary>
+    public static bool CanStop(ControllerState s) => s.Mode != Mode.Stopped || s.MinerRunning || s.CanRetryRestore;
 
     public static bool CanOverride(ControllerState s) => s.Mode != Mode.Override;
 
@@ -218,7 +212,7 @@ internal sealed class MainForm : Form
         if (_exiting) return;
         _exiting = true;
         SetButtons(false);
-        _status.Text = "Status: exiting — stopping the miner and restoring GPU settings…";
+        Render();
         ShowAndActivate();
         _exitWork = Task.Run(() => _s.Controller.ExitAsync());   // a pool task, so a shutdown can wait on it from here
         try
@@ -352,75 +346,15 @@ internal sealed class MainForm : Form
             _paintedSlotUtc = slot;
         }
 
-        if (state.Dashboard is { } d)
-        {
-            _nowCaption.Text = $"Now ({Local(d.CurrentSlotUtc)}–{Local(d.CurrentSlotUtc + Slot.Length)})";
-            _nowPrice.Text = Price(d.CurrentTotal);
-            _nowVerdict.Text = threshold is not { } t ? "no threshold set"
-                : d.CurrentUnderThreshold switch { true => $"✔ under {t:0.00}", false => $"✖ over {t:0.00}", null => "" };
-            _nextSlotPrice.Text = Price(d.NextSlotTotal);
-            _nextHourCaption.Text = $"Next hour ({Local(d.NextHourStartUtc)}–{Local(d.NextHourStartUtc.AddHours(1))}) avg";
-            _nextHourPrice.Text = Price(d.NextHourAverage);
-            _cheapWindow.Text = d.NextCheapWindowUtc is not { } w ? "none in known prices"
-                : w <= now ? "now" : $"starts {Local(w)} ({Duration(w - now)})";
-        }
+        _panel.Render(state, threshold, now, canBrowse: _s.Settings.Current.ActiveProfile is not null, exiting: _exiting);
 
-        _status.Text = _exiting
-            ? "Status: exiting — stopping the miner and restoring GPU settings…"
-            : $"Status: {state.StatusText} · Runtime {Duration(state.Runtime)} · Downtime {Duration(state.Downtime)}";
-        var source = state.PriceStatus.LastProvider is { } provider
-            ? $"Prices: {provider}{(state.PriceStatus.LastSuccessUtc is { } at ? $", updated {Local(at)}" : "")}"
-            : "Prices: none yet";
-        _pricesLine.Text = $"{source} · {GpuText(state)}";
-        _info.Text = state.InfoText ?? "";
-        _info.Visible = state.InfoText is not null;
-
-        RenderWarnings(state.Warnings);
         if (!_exiting)
         {
             _start.Enabled = CanStart(state);
             _stop.Enabled = CanStop(state);
             _override.Enabled = CanOverride(state);
         }
-        _tray.Render(state, state.Dashboard?.CurrentTotal is { } price ? Price(price) : null);
-    }
-
-    private static string GpuText(ControllerState state) => state.Gpu switch
-    {
-        GpuMode.Released => state.GpuSinceUtc is { } since ? $"GPU released {Local(since)}" : "GPU released",
-        GpuMode.Mining => "GPU: miner's settings",
-        _ => state.LastGpuReport is { Sequence: GpuSequence.FullRestore } r ? $"GPU restored {Local(r.AtUtc)}" : "GPU: system settings",
-    };
-
-    private void RenderWarnings(IReadOnlyList<UiWarning> warnings)
-    {
-        if (warnings.SequenceEqual(_shownWarnings)) return;
-        _shownWarnings = warnings;
-
-        _warnings.SuspendLayout();
-        foreach (Control old in _warnings.Controls.Cast<Control>().ToList()) old.Dispose();
-        _warnings.Controls.Clear();
-        foreach (var warning in warnings)
-        {
-            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-            row.Controls.Add(new Label
-            {
-                Text = "⚠ " + warning.Text,
-                AutoSize = true,
-                MaximumSize = new Size(TextWidth - 90, 0),
-                ForeColor = Color.DarkRed,
-                Margin = new Padding(0, 6, 6, 3),
-            });
-            if (warning.Kind == UiWarningKind.MinerMissing && _s.Settings.Current.ActiveProfile is not null)
-            {
-                var browse = NewButton("Browse…");
-                browse.Click += async (_, _) => await BrowseForMissingMiner();
-                row.Controls.Add(browse);
-            }
-            _warnings.Controls.Add(row);
-        }
-        _warnings.Visible = warnings.Count > 0;
-        _warnings.ResumeLayout();
+        _tray.Render(state, state.Dashboard?.CurrentTotal is { } price ? StatusPanel.Price(price) : null);
     }
 
     private void PopulateProfiles()
@@ -452,7 +386,7 @@ internal sealed class MainForm : Form
     private void BuildLayout()
     {
         var title = new Label { Text = "WattHash", AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.3f, FontStyle.Bold), Anchor = AnchorStyles.Left };
-        var header = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 8) };
+        var header = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -460,58 +394,27 @@ internal sealed class MainForm : Form
         header.Controls.Add(new Label { Text = "Profile:", AutoSize = true, Anchor = AnchorStyles.Right }, 1, 0);
         header.Controls.Add(_profile, 2, 0);
 
-        var grid = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
-        for (var i = 0; i < 3; i++) grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        AddRow(grid, _nowCaption, _nowPrice, _nowVerdict);
-        AddRow(grid, NewLabel("Next 15 min"), _nextSlotPrice, null);
-        AddRow(grid, _nextHourCaption, _nextHourPrice, null);
-        AddRow(grid, NewLabel("Next cheap window"), _cheapWindow, null);
-        _nowCaption.Text = "Now";
-        _nextHourCaption.Text = "Next hour avg";
-
-        var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
-        buttons.Controls.AddRange([_start, _stop, _override, _settings, _exit]);
+        // Mining controls on the left; Settings and Exit on the right, away from Override.
+        var mining = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        mining.Controls.AddRange([_start, _stop, _override]);
+        var app = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(24, 0, 0, 0) };
+        app.Controls.AddRange([_settings, _exit]);
+        var buttons = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 14, 0, 0) };
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        buttons.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        buttons.Controls.Add(mining, 0, 0);
+        buttons.Controls.Add(app, 2, 0);
 
         var root = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
         root.Controls.Add(header);
-        root.Controls.Add(grid);
-        root.Controls.Add(_status);
-        root.Controls.Add(_pricesLine);
-        root.Controls.Add(_info);
-        root.Controls.Add(_warnings);
+        root.Controls.Add(_panel);
         root.Controls.Add(buttons);
         Controls.Add(root);
-        _warnings.Visible = false;
-        _info.Visible = false;
     }
 
-    private static void AddRow(TableLayoutPanel grid, Label caption, Label value, Label? extra)
-    {
-        var row = grid.RowCount++;
-        grid.Controls.Add(caption, 0, row);
-        grid.Controls.Add(value, 1, row);
-        if (extra is not null) grid.Controls.Add(extra, 2, row);
-        caption.Margin = new Padding(0, 2, 24, 2);
-        value.Margin = new Padding(0, 2, 16, 2);
-    }
-
-    private static Label NewLabel(int maxWidth = 0) => new() { AutoSize = true, MaximumSize = new Size(maxWidth, 0), Margin = new Padding(0, 2, 0, 2) };
-
-    private static Label NewLabel(string text) => new() { Text = text, AutoSize = true };
-
-    private static Button NewButton(string text) => new() { Text = text, AutoSize = true, MinimumSize = new Size(80, 0) };
-
-    // ---- formatting (Helsinki time) ----
-
-    private static string Local(DateTimeOffset utc) => FinnishTime.ToLocal(utc).ToString("HH:mm", CultureInfo.InvariantCulture);
-
-    private static string Price(decimal? total) => total is { } p ? $"{p:0.00} c/kWh" : "—";
-
-    private static string Duration(TimeSpan t)
-    {
-        if (t < TimeSpan.Zero) t = TimeSpan.Zero;
-        return t.TotalHours >= 1 ? $"{(int)t.TotalHours} h {t.Minutes:00} min" : $"{t.Minutes} min";
-    }
+    /// <summary>May shrink: scaling a button to the display also multiplies a size its text had already set.</summary>
+    private static Button NewButton(string text) => new() { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(80, 0) };
 
     protected override void Dispose(bool disposing)
     {

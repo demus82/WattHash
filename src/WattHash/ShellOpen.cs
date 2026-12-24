@@ -14,8 +14,10 @@ internal static class ShellOpen
         var info = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"))
         {
             UseShellExecute = false,
+            // Always quoted: Explorer splits an unquoted argument at "=" or ",", so a link with a subject would open a
+            // folder window instead. A folder's trailing backslash is dropped, so it can't escape the closing quote.
+            Arguments = $"\"{(target.Length > 3 ? target.TrimEnd('\\') : target)}\"",
         };
-        info.ArgumentList.Add(target);
         return info;
     }
 

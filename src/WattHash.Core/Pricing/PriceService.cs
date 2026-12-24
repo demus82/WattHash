@@ -63,11 +63,16 @@ public sealed class PriceService : IPriceSource, IDisposable
         get { lock (_lock) return _status; }
     }
 
-    /// <summary>Loads the cache, then fetches now if due, otherwise arms the timer.</summary>
+    /// <summary>Loads the cache and its source, then fetches now if due, otherwise arms the timer.</summary>
     public void Start()
     {
-        var cached = _store.Load();
-        lock (_lock) _series = cached;
+        var cached = _store.LoadCache();
+        lock (_lock)
+        {
+            _series = cached.Series;
+            if (cached.FetchedUtc is not null)
+                _status = _status with { LastProvider = cached.Provider, LastSuccessUtc = cached.FetchedUtc };
+        }
         Rearm();
     }
 
@@ -184,7 +189,7 @@ public sealed class PriceService : IPriceSource, IDisposable
             snapshot = _series.Clone();
             _status = _status with { LastProvider = result.ProviderName, LastSuccessUtc = result.FetchedUtc, AllProvidersFailed = false };
         }
-        _store.Save(snapshot);
+        _store.Save(snapshot, result.ProviderName, result.FetchedUtc);
 
         if (!snapshot.IsDayComplete(tomorrow) || _lastCrossCheckDate == today) return;
 

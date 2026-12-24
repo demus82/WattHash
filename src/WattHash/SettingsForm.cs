@@ -23,9 +23,10 @@ internal sealed partial class SettingsForm : Form
     private readonly ILog _log;
     private readonly string _appFolder;
     private readonly Action<string> _open;
+    private readonly Action<string> _toClipboard;
     private readonly ICountryCostModel _costModel = new FinlandCostModel();
     private readonly HashSet<TextBox> _invalid = [];
-    private readonly Button _ok = new() { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, MinimumSize = new Size(80, 0) };
+    private readonly Button _ok = new() { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(80, 0) };
 
     // General
     private readonly Label _breakdown = new() { AutoSize = true, MaximumSize = new Size(560, 0), Margin = new Padding(0, 10, 0, 0) };
@@ -42,8 +43,11 @@ internal sealed partial class SettingsForm : Form
     private readonly Label _exeMissing = new() { Text = "Program not found", AutoSize = true, ForeColor = Color.DarkRed, Visible = false };
     private readonly TextBox _flags = new() { Width = 200, Height = 70, Multiline = true, WordWrap = false, ScrollBars = ScrollBars.Both };
     private readonly Label _flagsIssue = new() { Text = "Flags start with a program name", AutoSize = true, ForeColor = Color.DarkRed, Anchor = AnchorStyles.Left };
-    private readonly Button _removeProgram = new() { Text = "Remove it", AutoSize = true };
+    private readonly Button _removeProgram = new() { Text = "Remove it", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
     private readonly FlowLayoutPanel _flagsIssueRow = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0), Visible = false };
+    private readonly Label _flagsLines = new() { Text = "Flags span more than one line", AutoSize = true, ForeColor = Color.DarkRed, Anchor = AnchorStyles.Left };
+    private readonly Button _joinLines = new() { Text = "Join into one line", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
+    private readonly FlowLayoutPanel _flagsLinesRow = new() { AutoSize = true, WrapContents = false, Margin = new Padding(0), Visible = false };
     private readonly TextBox _workDir = new() { Width = 200, PlaceholderText = "the program's own folder" };
     private readonly CheckBox _active = new() { Text = "Active profile (used by Start and Override)", AutoSize = true };
     private readonly TableLayoutPanel _editor = StretchTable();
@@ -52,22 +56,26 @@ internal sealed partial class SettingsForm : Form
 
     // GPU restore
     private readonly CheckBox _restoreEnabled = new() { Text = "Run on Stop and Exit", AutoSize = true };
+    private readonly CheckBox _restoreOnPause = new() { Text = "Also run when mining pauses", AutoSize = true, Margin = new Padding(20, 0, 3, 6) };
     private readonly TextBox _restoreExe = new() { Width = 200 };
-    private readonly TextBox _restoreArgs = new() { Width = 160 };
+    private readonly TextBox _restoreArgs = new() { Width = 160, MinimumSize = new Size(160, 0) };   // else a narrow first layout squeezes it, and that width gets scaled
     private readonly ComboBox _slot = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 60 };
     private readonly Label _snapshotText = new() { AutoSize = true, MaximumSize = new Size(560, 0) };
-    private readonly Button _recapture = new() { Text = "Re-capture current GPU settings", AutoSize = true };
+    private readonly Button _recapture = new() { Text = "Re-capture current GPU settings", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
     private readonly Label _recaptureResult = new() { AutoSize = true, MaximumSize = new Size(560, 0) };
     private bool _settingArgs;
 
     // About
     private readonly Font _titleFont = new(Control.DefaultFont.FontFamily, Control.DefaultFont.SizeInPoints * 2, FontStyle.Bold);
+    private readonly Font _headingFont = new(Control.DefaultFont, FontStyle.Bold);
     private readonly Image _gitHubMark = AboutInfo.GitHubMark();
+    private readonly Label _donationHint = new() { Text = "Click an address to copy it.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 0, 0, 0) };
 
     /// <param name="appFolder">The folder WattHash keeps its files in, for "Open app folder".</param>
     /// <param name="open">Opens a link or folder; <see cref="ShellOpen.Open"/> unless a test replaces it.</param>
+    /// <param name="toClipboard">Puts text on the clipboard; Windows' own unless a test replaces it.</param>
     public SettingsForm(AppSettings copy, PriceSeries prices, SnapshotStore snapshots, MiningController controller, ILog log,
-        string appFolder, Action<string>? open = null)
+        string appFolder, Action<string>? open = null, Action<string>? toClipboard = null)
     {
         _edit = copy;
         _prices = prices;
@@ -76,8 +84,10 @@ internal sealed partial class SettingsForm : Form
         _log = log;
         _appFolder = appFolder;
         _open = open ?? ShellOpen.Open;
+        _toClipboard = toClipboard ?? (text => Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 100));
 
-        // Sizes below are at 96 DPI; the form scales them to the display (spec §7.9).
+        // Sizes below are at 96 DPI. The form scales them to the display on its first layout (spec §7.9), so that waits until all is in place.
+        SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "WattHash settings";
@@ -97,7 +107,7 @@ internal sealed partial class SettingsForm : Form
         tabs.TabPages.Add(Page("GPU restore", BuildRestore()));
         tabs.TabPages.Add(Page("About", BuildAbout()));
 
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, MinimumSize = new Size(80, 0) };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(80, 0) };
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0) };
         buttons.Controls.AddRange([cancel, _ok]);
 
@@ -108,6 +118,7 @@ internal sealed partial class SettingsForm : Form
         root.Controls.Add(buttons, 0, 1);
         Controls.Add(root);
         CancelButton = cancel;   // no AcceptButton: Enter in a text box must not close the dialog
+        ResumeLayout();
 
         UpdateDerived();
     }
@@ -126,6 +137,7 @@ internal sealed partial class SettingsForm : Form
         if (disposing)
         {
             _titleFont.Dispose();
+            _headingFont.Dispose();
             _gitHubMark.Dispose();
         }
         base.Dispose(disposing);
@@ -304,7 +316,7 @@ internal sealed partial class SettingsForm : Form
         listButtons.Controls.AddRange([add, duplicate, rename, delete]);
         listButtons.MaximumSize = new Size(200, 0);
 
-        var left = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Anchor = AnchorStyles.Top | AnchorStyles.Left };
+        var left = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Top | AnchorStyles.Left };
         left.Controls.Add(_profileList);
         left.Controls.Add(listButtons);
 
@@ -333,6 +345,8 @@ internal sealed partial class SettingsForm : Form
         });
         _removeProgram.Click += (_, _) => _flags.Text = ProfileValidator.RemoveLeadingProgram(_flags.Text);   // only on this click
         _flagsIssueRow.Controls.AddRange([_flagsIssue, _removeProgram]);
+        _joinLines.Click += (_, _) => _flags.Text = ProfileValidator.JoinLines(_flags.Text);   // only on this click
+        _flagsLinesRow.Controls.AddRange([_flagsLines, _joinLines]);
 
         var browseExe = SmallButton("Browse…", () =>
         {
@@ -349,6 +363,7 @@ internal sealed partial class SettingsForm : Form
         StretchRow(_editor, "", _exeMissing);
         StretchRow(_editor, "Flags", _flags, stretch: true);
         StretchRow(_editor, "", _flagsIssueRow);
+        StretchRow(_editor, "", _flagsLinesRow);
         StretchRow(_editor, "Working folder", _workDir, browseDir, stretch: true);
         StretchRow(_editor, "", _active);
         StretchRow(_editor, "", new Label
@@ -408,6 +423,7 @@ internal sealed partial class SettingsForm : Form
         var issues = Selected is { } p ? ProfileValidator.Check(p, File.Exists) : [];
         _exeMissing.Visible = issues.Contains(ProfileIssue.ExeMissing);
         _flagsIssueRow.Visible = issues.Contains(ProfileIssue.FlagsStartWithProgram);
+        _flagsLinesRow.Visible = issues.Contains(ProfileIssue.FlagsSpanLines);
     }
 
     private void AddProfile()
@@ -458,8 +474,17 @@ internal sealed partial class SettingsForm : Form
         var t = StretchTable();
 
         _restoreEnabled.Checked = r.Enabled;
-        _restoreEnabled.CheckedChanged += (_, _) => r.Enabled = _restoreEnabled.Checked;
+        _restoreEnabled.CheckedChanged += (_, _) =>
+        {
+            r.Enabled = _restoreEnabled.Checked;
+            _restoreOnPause.Enabled = _restoreEnabled.Checked;
+        };
         SpanRow(t, _restoreEnabled);
+
+        _restoreOnPause.Checked = r.RunOnPause;
+        _restoreOnPause.Enabled = r.Enabled;
+        _restoreOnPause.CheckedChanged += (_, _) => r.RunOnPause = _restoreOnPause.Checked;
+        SpanRow(t, _restoreOnPause);
 
         _restoreExe.Text = r.ExePath ?? "";
         _restoreExe.TextChanged += (_, _) => r.ExePath = string.IsNullOrWhiteSpace(_restoreExe.Text) ? null : _restoreExe.Text.Trim();
@@ -504,7 +529,7 @@ internal sealed partial class SettingsForm : Form
 
         var help = new Label
         {
-            Text = "Runs after the miner stops when you press Stop or exit WattHash, and when GPU settings left over from a previous session are restored at launch. It never runs when the price rises: then WattHash only releases the card through the NVIDIA driver.",
+            Text = "Runs after the miner stops when you press Stop or exit WattHash, and when GPU settings left over from a previous session are restored at launch. When mining pauses because the price rises, WattHash only releases the card through the NVIDIA driver, unless \"Also run when mining pauses\" is ticked: then the command runs at every pause too, so the PC is on your everyday settings if you use it in between.",
             AutoSize = true,
             MaximumSize = new Size(560, 0),
             ForeColor = SystemColors.GrayText,
@@ -542,7 +567,7 @@ internal sealed partial class SettingsForm : Form
             var captured = await Task.Run(() => _controller.RecaptureSnapshotAsync());
             _recaptureResult.Text = captured
                 ? "Captured the current GPU settings."
-                : "Not captured: only in Stopped mode, with no miner running and no GPU restore pending.";
+                : "Not captured: it needs Stopped mode, no miner running, no GPU restore pending and a working GPU driver.";
         }
         catch (Exception ex)
         {
@@ -572,12 +597,12 @@ internal sealed partial class SettingsForm : Form
 
     private Control BuildAbout()
     {
-        var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true };
+        var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
 
-        // The name; a logo takes its place later, and contact info goes at the end.
-        t.Controls.Add(new Label { Text = "WattHash", Font = _titleFont, AutoSize = true, Margin = new Padding(0, 0, 0, 4) });
+        // The name; a logo takes its place later.
+        t.Controls.Add(new Label { Text = "WattHash", Font = _titleFont, AutoSize = true, Margin = new Padding(0) });
         t.Controls.Add(new Label { Text = AboutInfo.CurrentVersionText, AutoSize = true, ForeColor = SystemColors.GrayText });
-        t.Controls.Add(new Label { Text = "Runs a crypto miner only while Finnish spot electricity is cheap.", AutoSize = true, Margin = new Padding(0, 10, 0, 14) });
+        t.Controls.Add(new Label { Text = "Runs a crypto miner only while Nord Pool electricity is cheap. Currently optimized and tested only for Finland.", AutoSize = true, Margin = new Padding(0, 8, 0, 10) });
 
         var icon = new PictureBox
         {
@@ -589,30 +614,71 @@ internal sealed partial class SettingsForm : Form
         };
         icon.Click += (_, _) => Open(AboutInfo.RepoUrl);
         var links = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-        links.Controls.AddRange([Link("github.com/demus82/WattHash", AboutInfo.RepoUrl), Link("Report a problem", AboutInfo.IssuesUrl)]);
+        links.Controls.AddRange([
+            Link("github.com/demus82/WattHash", AboutInfo.RepoUrl),
+            Link("Report a problem", AboutInfo.IssuesUrl),
+            Flow(new Label { Text = "Contact:", AutoSize = true, Margin = new Padding(0) }, Link(AboutInfo.ContactEmail, AboutInfo.CurrentContactUrl)),
+        ]);
         t.Controls.Add(Flow(icon, links));
 
-        t.Controls.Add(new Label { Text = "Prices: porssisahko.net, spot-hinta.fi and Elering.", AutoSize = true, Margin = new Padding(0, 14, 0, 0) });
         t.Controls.Add(new Label
         {
-            Text = "MIT licence. No warranty: mining and GPU settings are at your own risk.",
+            Text = "Prices: porssisahko.net, spot-hinta.fi and Elering.\nMIT licence. No warranty: mining and GPU settings are at your own risk.",
             AutoSize = true,
-            MaximumSize = new Size(560, 0),
-            Margin = new Padding(0, 4, 0, 14),
+            Margin = new Padding(0, 8, 0, 8),
         });
 
         t.Controls.Add(Flow(SmallButton("Open app folder", () => Open(_appFolder)), Unit("logs and settings, e.g. to attach a log to a report")));
+        AddDonations(t);
         return t;
     }
 
-    private LinkLabel Link(string text, string url)
+    /// <summary>A gift, never a payment (the owner's wish, for Finnish tax law), and no limit on the coins; the README has the full text.</summary>
+    private void AddDonations(TableLayoutPanel t)
+    {
+        var heading = Flow(new Label { Text = "Donations", Font = _headingFont, AutoSize = true, Margin = new Padding(0) }, _donationHint);
+        heading.Margin = new Padding(0, 14, 0, 0);
+        t.Controls.Add(heading);
+        t.Controls.Add(new Label
+        {
+            Text = "Completely optional: an unconditional personal gift, not payment for the software or any work, and with no right to features or support. "
+                + "Send only on the network named beside the address: a transfer can't be undone.",
+            AutoSize = true,
+            MaximumSize = new Size(700, 0),
+            Margin = new Padding(0, 4, 0, 4),
+        });
+
+        var table = Table(3);
+        table.Margin = new Padding(0);
+        foreach (var donation in AboutInfo.Donations)
+        {
+            table.Controls.Add(new Label { Text = donation.Network, AutoSize = true, Margin = new Padding(0, 0, 12, 3) });
+            table.Controls.Add(Link(donation.Address, () => CopyAddress(donation)));
+            table.Controls.Add(new Label { Text = donation.Accepts, AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(12, 0, 0, 3) });
+        }
+        t.Controls.Add(table);
+    }
+
+    private void CopyAddress(DonationAddress donation)
+    {
+        try
+        {
+            _toClipboard(donation.Address);
+            _donationHint.Text = $"{donation.Network} address copied. Compare it after pasting.";
+        }
+        catch (Exception ex)
+        {
+            _log.Error("Could not copy a donation address", ex);
+            _donationHint.Text = "Could not copy: another program is using the clipboard. Try again.";
+        }
+    }
+
+    private LinkLabel Link(string text, string url) => Link(text, () => Open(url));
+
+    private static LinkLabel Link(string text, Action click)
     {
         var link = new LinkLabel { Text = text, AutoSize = true, Margin = new Padding(0, 0, 0, 2) };
-        link.Links[0].LinkData = url;
-        link.LinkClicked += (_, e) =>
-        {
-            if (e.Link?.LinkData is string target) Open(target);
-        };
+        link.LinkClicked += (_, _) => click();
         return link;
     }
 
@@ -640,7 +706,8 @@ internal sealed partial class SettingsForm : Form
 
     private static TableLayoutPanel Table(int columns)
     {
-        var t = new TableLayoutPanel { ColumnCount = columns, AutoSize = true };
+        // May shrink: scaling to the display also multiplies the size its already large text had set, and the tab would scroll.
+        var t = new TableLayoutPanel { ColumnCount = columns, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
         for (var i = 0; i < columns; i++) t.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         return t;
     }
@@ -713,7 +780,7 @@ internal sealed partial class SettingsForm : Form
 
     private static Button SmallButton(string text, Action click)
     {
-        var button = new Button { Text = text, AutoSize = true };
+        var button = new Button { Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
         button.Click += (_, _) => click();
         return button;
     }

@@ -12,6 +12,9 @@ public sealed record RestoreStep(string Name, bool Ok, string Message);
 public sealed record RestoreReport(GpuSequence Sequence, DateTimeOffset AtUtc, IReadOnlyList<RestoreStep> Steps)
 {
     public bool AllOk => Steps.All(s => s.Ok);
+
+    /// <summary>The restore command was started (a release starts it only when RunOnPause is on).</summary>
+    public bool CommandStarted => Steps.Any(s => s.Ok && s.Name == RestoreService.RestoreCommandStep);
 }
 
 public interface IRestoreService
@@ -21,7 +24,7 @@ public interface IRestoreService
 
     /// <summary>
     /// The release on entering Waiting or Failed: locks reset, power limit and graphics offset back to the snapshot,
-    /// no restore command (spec §7.8).
+    /// then the restore command only if its RunOnPause option is on (spec §7.8).
     /// </summary>
     Task<RestoreReport> ReleaseAsync(CancellationToken ct = default);
 
@@ -41,6 +44,8 @@ public sealed class RestoreService(
     /// <summary>After the miner's job is empty, so the miner's own reset on exit can't overwrite what follows.</summary>
     private static readonly TimeSpan SettleDelay = TimeSpan.FromSeconds(2);
 
+    public const string RestoreCommandStep = "Restore command";
+
     private bool _noNvmlLogged;
 
     public async Task<RestoreReport> RestoreAsync(RestoreMode mode, CancellationToken ct = default)
@@ -48,18 +53,11 @@ public sealed class RestoreService(
         await Task.Delay(SettleDelay, time, ct).ConfigureAwait(false);
 
         var steps = new StepLog(log, "GPU restore", quiet: false);
-        if (NvmlAvailable(steps))
-        {
-            var snapshot = store.Load();
-            foreach (var g in gpu.ReadPower())
-            {
-                steps.Add($"Reset locked clocks ({g.Name})", gpu.ResetLockedClocks(g.Uuid));
-                ApplyTarget(g, TargetFor(g, snapshot, mode, steps), steps);
-            }
-        }
-
+        var putBack = RestoreGpus(mode, steps);
         RunRestoreCommand(steps);
-        store.SetRestorePending(false);
+        // A card the driver couldn't reach or write was not put back: the marker is set, so the next launch restores
+        // again and never takes what the miner left as the new snapshot.
+        store.SetRestorePending(!putBack);
         return steps.Report(GpuSequence.FullRestore, time.GetUtcNow());
     }
 
@@ -67,30 +65,53 @@ public sealed class RestoreService(
     {
         store.SetRestorePending(true);   // before any GPU write, so a crash after it is still restored at launch
         await Task.Delay(SettleDelay, time, ct).ConfigureAwait(false);
-        return ToSnapshotWithoutCommand("GPU release", GpuSequence.Release);
+        return ToSnapshot("GPU release", GpuSequence.Release, runCommand: restore().RunOnPause);
     }
 
     public Task<RestoreReport> PrepareForMiningAsync(CancellationToken ct = default)
     {
         store.SetRestorePending(true);
-        return Task.FromResult(ToSnapshotWithoutCommand("GPU prepare for mining", GpuSequence.PrepareForMining));
+        return Task.FromResult(ToSnapshot("GPU prepare for mining", GpuSequence.PrepareForMining, runCommand: false));
     }
 
-    /// <summary>Reset the locks, then the power limit and graphics offset back to the snapshot; no restore command.</summary>
-    private RestoreReport ToSnapshotWithoutCommand(string name, GpuSequence sequence)
+    /// <summary>Reset the locks, then the power limit and graphics offset back to the snapshot; then the restore command if asked.</summary>
+    private RestoreReport ToSnapshot(string name, GpuSequence sequence, bool runCommand)
     {
         var steps = new StepLog(log, name, quiet: false);
-        if (NvmlAvailable(steps))
+        RestoreGpus(RestoreMode.ToSnapshot, steps);
+        if (runCommand) RunRestoreCommand(steps);
+        return steps.Report(sequence, time.GetUtcNow());
+    }
+
+    /// <summary>
+    /// The NVML steps on every card. False when the driver is there but didn't start, couldn't read every card, or
+    /// refused a power limit or offset. Those are written only when something changed them, so a refusal is not for ever;
+    /// the clock reset is always sent and holds no value of the user's, so its failure is only reported.
+    /// </summary>
+    private bool RestoreGpus(RestoreMode mode, StepLog steps)
+    {
+        var nvml = Nvml(steps);
+        if (nvml != NvmlState.Available) return nvml == NvmlState.NotInstalled;
+
+        var snapshot = store.Load();
+        var gpus = gpu.ReadPower(out var complete);
+        var written = true;
+        foreach (var g in gpus)
         {
-            var snapshot = store.Load();
-            foreach (var g in gpu.ReadPower())
-            {
-                steps.Add($"Reset locked clocks ({g.Name})", gpu.ResetLockedClocks(g.Uuid));
-                ApplyTarget(g, TargetFor(g, snapshot, RestoreMode.ToSnapshot, steps), steps);
-            }
+            steps.Add($"Reset locked clocks ({g.Name})", gpu.ResetLockedClocks(g.Uuid));
+            written &= ApplyTarget(g, TargetFor(g, snapshot, mode, steps), steps);
         }
 
-        return steps.Report(sequence, time.GetUtcNow());
+        if (!complete)
+        {
+            steps.Add("NVML", false, "The NVIDIA driver (NVML) could not read every GPU: some GPU steps skipped");
+            return false;
+        }
+
+        // The driver answered and doesn't have the card, so it was probably taken out: said, but not retried for ever.
+        foreach (var gone in snapshot.Gpus.Where(s => !gpus.Any(g => string.Equals(g.Uuid, s.Uuid, StringComparison.OrdinalIgnoreCase))))
+            steps.Add($"Snapshot ({gone.Name})", false, $"GPU {gone.Name} is in the snapshot, but the driver no longer lists it — not restored. If you took it out: Settings, GPU restore, Re-capture current GPU settings");
+        return written;
     }
 
     private static (uint PowerLimitMw, int? OffsetMhz) TargetFor(GpuPowerInfo g, GpuSnapshotFile snapshot, RestoreMode mode, StepLog steps)
@@ -104,14 +125,17 @@ public sealed class RestoreService(
         return (g.DefaultPowerLimitMw, 0);
     }
 
-    private void ApplyTarget(GpuPowerInfo g, (uint PowerLimitMw, int? OffsetMhz) target, StepLog steps)
+    /// <summary>False when a write failed.</summary>
+    private bool ApplyTarget(GpuPowerInfo g, (uint PowerLimitMw, int? OffsetMhz) target, StepLog steps)
     {
+        var ok = true;
         // A null target (offset unknown at capture) or an unreadable current offset: nothing to compare, nothing written.
         if (target.OffsetMhz is { } wanted && gpu.ReadGraphicsOffsetMhz(g.Uuid) is { } current && current != wanted)
-            steps.Add($"Graphics offset ({g.Name})", gpu.SetGraphicsOffset(g.Uuid, wanted));
+            ok &= steps.Add($"Graphics offset ({g.Name})", gpu.SetGraphicsOffset(g.Uuid, wanted));
 
         if (g.PowerLimitMw != target.PowerLimitMw)
-            steps.Add($"Power limit ({g.Name})", gpu.SetPowerLimit(g.Uuid, target.PowerLimitMw));
+            ok &= steps.Add($"Power limit ({g.Name})", gpu.SetPowerLimit(g.Uuid, target.PowerLimitMw));
+        return ok;
     }
 
     private void RunRestoreCommand(StepLog steps)
@@ -121,29 +145,44 @@ public sealed class RestoreService(
 
         var arguments = command.Arguments ?? "";
         var ok = launcher.TryLaunch(command.ExePath, arguments, out var error);
-        steps.Add("Restore command", ok, ok
+        steps.Add(RestoreCommandStep, ok, ok
             ? $"Started {Path.GetFileName(command.ExePath)} {arguments}".TrimEnd()
             : $"Could not start {command.ExePath}: {error}");
     }
 
-    private bool NvmlAvailable(StepLog steps)
+    /// <summary>No NVIDIA driver is fine (nothing to manage); a driver that won't start is a failed step.</summary>
+    private NvmlState Nvml(StepLog steps)
     {
-        if (gpu.IsAvailable) return true;
-
-        steps.Add("NVML", true, "NVML not available: GPU steps skipped", writeLog: false);
-        if (!_noNvmlLogged)
+        var state = gpu.State;
+        switch (state)
         {
-            log.Info("NVIDIA driver (NVML) not available: GPU release and restore steps are skipped");
-            _noNvmlLogged = true;
+            case NvmlState.Available:
+                break;
+            case NvmlState.InitFailed:
+                steps.Add("NVML", false, "The NVIDIA driver (NVML) did not respond: GPU steps skipped");
+                break;
+            default:
+                steps.Add("NVML", true, "NVML not available: GPU steps skipped", writeLog: false);
+                if (!_noNvmlLogged)
+                {
+                    log.Info("NVIDIA driver (NVML) not available: GPU release and restore steps are skipped");
+                    _noNvmlLogged = true;
+                }
+                break;
         }
-        return false;
+        return state;
     }
 
     private sealed class StepLog(ILog log, string sequence, bool quiet)
     {
         private readonly List<RestoreStep> _steps = [];
 
-        public void Add(string name, GpuOpResult result) => Add(name, result.Ok, result.Message);
+        /// <summary>Returns whether the step succeeded.</summary>
+        public bool Add(string name, GpuOpResult result)
+        {
+            Add(name, result.Ok, result.Message);
+            return result.Ok;
+        }
 
         public void Add(string name, bool ok, string message, bool writeLog = true)
         {

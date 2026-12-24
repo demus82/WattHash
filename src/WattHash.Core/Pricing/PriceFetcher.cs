@@ -5,19 +5,35 @@ namespace WattHash.Core.Pricing;
 
 public sealed record FetchResult(string ProviderName, IReadOnlyDictionary<DateTimeOffset, decimal> SpotExVat, DateTimeOffset FetchedUtc);
 
-/// <summary>Tries providers in order; the first valid answer wins. Prices come back ex VAT.</summary>
+/// <summary>
+/// Tries providers in order; the first valid answer that has the current slot wins. A valid answer without it (a source
+/// that stopped updating) doesn't block the next ones, but is used when no source has the current slot. Prices come back ex VAT.
+/// </summary>
 public sealed class PriceFetcher(IReadOnlyList<IPriceProvider> providers, TimeProvider time, ILog log)
 {
     public async Task<FetchResult?> FetchAsync(DateOnly from, DateOnly to, CancellationToken ct)
     {
+        var current = Slot.Floor(time.GetUtcNow());
+        FetchResult? firstValid = null;
         foreach (var provider in providers)
         {
             var slots = await TryFetchAsync(provider, from, to, ct).ConfigureAwait(false);
-            if (slots is not null)
+            if (slots is null) continue;
+
+            var result = new FetchResult(provider.Name, slots, time.GetUtcNow());
+            if (slots.ContainsKey(current))
             {
                 log.Info($"Prices fetched from {provider.Name}: {slots.Count} slots");
-                return new FetchResult(provider.Name, slots, time.GetUtcNow());
+                return result;
             }
+            log.Warn($"{provider.Name} has no price for the current slot: trying the next source");
+            firstValid ??= result;
+        }
+
+        if (firstValid is not null)
+        {
+            log.Info($"Prices fetched from {firstValid.ProviderName}: {firstValid.SpotExVat.Count} slots (no source has the current slot)");
+            return firstValid;
         }
         log.Warn("All price sources failed");
         return null;

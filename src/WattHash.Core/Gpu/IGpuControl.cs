@@ -7,13 +7,28 @@ public sealed record GpuOpResult(bool Ok, string Message);
 /// <summary>The card's own lowest values. Used only by the Probe tool since the release replaced power saving (2026-12-21).</summary>
 public sealed record GpuSavingValues(uint MinPowerLimitMw, uint MemoryClockMhz, uint GraphicsClockMhz);
 
-public interface IGpuControl
+/// <summary>Whether NVML can be used right now.</summary>
+public enum NvmlState
 {
     /// <summary>nvml.dll loads and nvmlInit_v2 succeeds.</summary>
-    bool IsAvailable { get; }
+    Available,
 
-    /// <summary>Empty when NVML is unavailable.</summary>
-    IReadOnlyList<GpuPowerInfo> ReadPower();
+    /// <summary>nvml.dll is not there: no NVIDIA driver, so there is nothing to manage.</summary>
+    NotInstalled,
+
+    /// <summary>nvml.dll is there but nvmlInit_v2 fails, e.g. while the driver recovers from a crash: nothing can be read or written.</summary>
+    InitFailed,
+}
+
+public interface IGpuControl
+{
+    NvmlState State { get; }
+
+    /// <summary>
+    /// The cards the driver could read; empty without a driver. <paramref name="complete"/> is false when there is a
+    /// driver but it didn't start or couldn't read every card: a missing card then doesn't mean it is gone.
+    /// </summary>
+    IReadOnlyList<GpuPowerInfo> ReadPower(out bool complete);
 
     /// <summary>nvmlDeviceResetGpuLockedClocks + nvmlDeviceResetMemoryLockedClocks.</summary>
     GpuOpResult ResetLockedClocks(string uuid);

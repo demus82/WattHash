@@ -60,6 +60,10 @@ internal sealed class ForeignMinerDialog : Form
 {
     public ForeignMinerDialog(string exePath)
     {
+        // Sizes below are at 96 DPI; the first layout scales them to the display.
+        SuspendLayout();
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         Text = "WattHash";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MinimizeBox = false;
@@ -74,11 +78,12 @@ internal sealed class ForeignMinerDialog : Form
         {
             Text = $"A miner is already running: {exePath}. WattHash has to stop it before it can manage mining.",
             AutoSize = true,
+            UseMnemonic = false,   // a path can hold "&"
             MaximumSize = new Size(420, 0),
             Margin = new Padding(0, 0, 0, 12),
         };
-        var stop = new Button { Text = "Stop miner", DialogResult = DialogResult.OK, AutoSize = true };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
+        var stop = new Button { Text = "Stop miner", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(75, 0) };
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.AddRange([cancel, stop]);
 
@@ -87,5 +92,6 @@ internal sealed class ForeignMinerDialog : Form
         layout.Controls.Add(buttons, 0, 1);
         Controls.Add(layout);
         CancelButton = cancel;
+        ResumeLayout();
     }
 }

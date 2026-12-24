@@ -14,21 +14,64 @@ public sealed unsafe class NvmlGpuControl : IGpuControl
 
     public NvmlGpuControl(ILog log) => _log = log;
 
-    public bool IsAvailable => Session(() => true, fallback: false);
-
-    public IReadOnlyList<GpuPowerInfo> ReadPower() => Session(() =>
+    public NvmlState State
     {
-        var list = new List<GpuPowerInfo>();
-        foreach (var device in Devices())
+        get
         {
-            var uuid = ReadString(device, uuid: true);
-            if (uuid.Length == 0) continue;
-            nvmlDeviceGetPowerManagementLimit(device, out var limit);
-            nvmlDeviceGetPowerManagementDefaultLimit(device, out var defaultLimit);
-            list.Add(new GpuPowerInfo(uuid, ReadString(device, uuid: false), limit, defaultLimit));
+            lock (_gate)
+            {
+                int init;
+                try
+                {
+                    init = nvmlInit_v2();
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    return NvmlState.NotInstalled;
+                }
+
+                if (init != Success)
+                {
+                    _log.Warn($"NVML init failed: {ErrorText(init)}");
+                    return NvmlState.InitFailed;
+                }
+                nvmlShutdown();
+                return NvmlState.Available;
+            }
         }
-        return (IReadOnlyList<GpuPowerInfo>)list;
-    }, fallback: []);
+    }
+
+    public bool IsAvailable => State == NvmlState.Available;
+
+    public IReadOnlyList<GpuPowerInfo> ReadPower() => ReadPower(out _);
+
+    public IReadOnlyList<GpuPowerInfo> ReadPower(out bool complete)
+    {
+        // The fallback is "not complete"; only a PC with no NVIDIA driver at all counts as a complete, empty answer.
+        var (list, all) = Session(() =>
+        {
+            var read = new List<GpuPowerInfo>();
+            var devices = Devices(out var allRead);
+            foreach (var device in devices)
+            {
+                var uuid = ReadString(device, uuid: true);
+                var rc = nvmlDeviceGetPowerManagementLimit(device, out var limit);
+                // NotSupported is an answer (some laptop cards have no power limit); any other error is not.
+                if (uuid.Length == 0 || rc is not (Success or NotSupported))
+                {
+                    _log.Warn($"NVML could not read a GPU: {(uuid.Length == 0 ? "no UUID" : ErrorText(rc))}");
+                    allRead = false;
+                    continue;
+                }
+                nvmlDeviceGetPowerManagementDefaultLimit(device, out var defaultLimit);
+                read.Add(new GpuPowerInfo(uuid, ReadString(device, uuid: false), limit, defaultLimit));
+            }
+            return ((IReadOnlyList<GpuPowerInfo>)read, allRead);
+        }, fallback: ([], false));
+
+        complete = all || (list.Count == 0 && State == NvmlState.NotInstalled);
+        return list;
+    }
 
     public GpuOpResult ResetLockedClocks(string uuid) => OnDevice(uuid, device =>
     {
@@ -112,7 +155,7 @@ public sealed unsafe class NvmlGpuControl : IGpuControl
 
     private T OnDevice<T>(string uuid, Func<nint, T> op, T notFound, T unavailable) => Session(() =>
     {
-        foreach (var device in Devices())
+        foreach (var device in Devices(out _))
         {
             if (string.Equals(ReadString(device, uuid: true), uuid, StringComparison.OrdinalIgnoreCase))
                 return op(device);
@@ -120,14 +163,30 @@ public sealed unsafe class NvmlGpuControl : IGpuControl
         return notFound;
     }, fallback: unavailable);
 
-    private static IEnumerable<nint> Devices()
+    /// <summary>The cards NVML hands out; <paramref name="complete"/> is false when it couldn't count them or open one (e.g. a lost GPU).</summary>
+    private List<nint> Devices(out bool complete)
     {
-        if (nvmlDeviceGetCount_v2(out var count) != Success) yield break;
+        var devices = new List<nint>();
+        var rc = nvmlDeviceGetCount_v2(out var count);
+        complete = rc == Success;
+        if (!complete)
+        {
+            _log.Warn($"NVML could not list the GPUs: {ErrorText(rc)}");
+            return devices;
+        }
+
         for (uint i = 0; i < count; i++)
         {
-            if (nvmlDeviceGetHandleByIndex_v2(i, out var device) == Success)
-                yield return device;
+            rc = nvmlDeviceGetHandleByIndex_v2(i, out var device);
+            if (rc == Success)
+            {
+                devices.Add(device);
+                continue;
+            }
+            _log.Warn($"NVML could not open GPU {i}: {ErrorText(rc)}");
+            complete = false;
         }
+        return devices;
     }
 
     private T Session<T>(Func<T> body, T fallback)

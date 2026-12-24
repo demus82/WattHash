@@ -22,4 +22,5 @@ public sealed record ControllerState(
     RestoreReport? LastGpuReport,
     TimeSpan Runtime,
     TimeSpan Downtime,
-    bool CanRecapture);
+    bool CanRecapture,
+    bool CanRetryRestore);

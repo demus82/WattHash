@@ -6,4 +6,7 @@ public sealed class RestoreCommandSettings
     public bool Enabled { get; set; }
     public string? ExePath { get; set; }
     public string Arguments { get; set; } = Gpu.AfterburnerLocator.DefaultArguments;
+
+    /// <summary>Also run the command after each release, when mining pauses (owner's option, spec §7.8). Off by default.</summary>
+    public bool RunOnPause { get; set; }
 }

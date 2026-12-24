@@ -1,6 +1,6 @@
 namespace WattHash.Core.Settings;
 
-public enum ProfileIssue { None, ExeMissing, FlagsStartWithProgram }
+public enum ProfileIssue { None, ExeMissing, FlagsStartWithProgram, FlagsSpanLines }
 
 public static class ProfileValidator
 {
@@ -12,8 +12,15 @@ public static class ProfileValidator
             issues.Add(ProfileIssue.ExeMissing);
         if (LeadingProgramLength(p.Flags) > 0)
             issues.Add(ProfileIssue.FlagsStartWithProgram);
+        // The miner gets one command line: a line break would end up inside an argument. A trailing one is trimmed at launch.
+        if (p.Flags.TrimEnd().AsSpan().IndexOfAny('\r', '\n') >= 0)
+            issues.Add(ProfileIssue.FlagsSpanLines);
         return issues;
     }
+
+    /// <summary>One line: each line is trimmed, empty lines are dropped, and the rest are joined with one space. Nothing else changes.</summary>
+    public static string JoinLines(string flags) =>
+        string.Join(' ', flags.Split(['\r', '\n']).Select(line => line.Trim()).Where(line => line.Length > 0));
 
     /// <summary>Drops the leading program token (as pasted from a .bat line) and the whitespace after it. Nothing else changes.</summary>
     public static string RemoveLeadingProgram(string flags)
