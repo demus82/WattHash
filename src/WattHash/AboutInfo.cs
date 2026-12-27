@@ -2,24 +2,12 @@ using System.Reflection;
 
 namespace WattHash;
 
-/// <summary>The network a sender must choose, what can be sent on it, and the address.</summary>
-internal sealed record DonationAddress(string Network, string Accepts, string Address);
-
 /// <summary>What the About tab shows (spec §7.9).</summary>
 internal static class AboutInfo
 {
     public const string RepoUrl = "https://github.com/demus82/WattHash";
     public const string IssuesUrl = RepoUrl + "/issues";
     public const string ContactEmail = "watthash.salute816@passinbox.com";
-
-    /// <summary>The same addresses as in the README's Donations section (a test compares them).</summary>
-    public static IReadOnlyList<DonationAddress> Donations { get; } =
-    [
-        new("Ethereum, EVM networks", "the network's coin, ERC-20 / BEP-20 tokens", "0xC43130668bC0862575D4E08414568dA0A0c70538"),
-        new("Bitcoin", "BTC", "bc1qgvmwn5mpedktvykt8ryhcecqzqytmvw3rz3fl6"),
-        new("Solana", "SOL, SPL tokens", "BRi2PfCvFtWoEA6aNSfxqZnnrqs4x6j8y1kphcC97JCD"),
-        new("TRON", "TRX, TRC-20 tokens", "TKSDaqgqNzBYnLeBqLiBAEWKthq6F4sKUn"),
-    ];
 
     /// <summary>This build's version line.</summary>
     public static string CurrentVersionText => VersionText(InformationalVersion, Environment.Version);
@@ -51,11 +39,8 @@ internal static class AboutInfo
     }
 
     /// <summary>GitHub's mark (the Octicons "mark-github" shape), 64 × 64 px, for the link to the repository.</summary>
-    public static Image GitHubMark()
-    {
-        using var stream = typeof(AboutInfo).Assembly.GetManifestResourceStream("WattHash.github-mark.png")
-            ?? throw new InvalidOperationException("The GitHub mark is missing from the build.");
-        using var image = Image.FromStream(stream);
-        return new Bitmap(image);   // a copy, so the stream can close
-    }
+    public static Image GitHubMark() => Branding.LoadImage("github-mark.png");
+
+    /// <summary>An envelope in the same style and size (the Octicons "mail" shape), for the contact address.</summary>
+    public static Image MailIcon() => Branding.LoadImage("mail.png");
 }

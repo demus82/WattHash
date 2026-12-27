@@ -9,6 +9,7 @@ internal sealed class TrayController : IDisposable
     private const int MaxTooltip = 127;
 
     private readonly NotifyIcon _icon;
+    private readonly Icon _image = new(Branding.AppIcon, SystemInformation.SmallIconSize);   // the frame drawn for the tray's size
     private readonly ToolStripMenuItem _start;
     private readonly ToolStripMenuItem _stop;
     private readonly ToolStripMenuItem _override;
@@ -26,7 +27,7 @@ internal sealed class TrayController : IDisposable
             new ToolStripMenuItem("Exit", null, (_, _) => exit()),
         ]);
 
-        _icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "WattHash", ContextMenuStrip = menu, Visible = true };
+        _icon = new NotifyIcon { Icon = _image, Text = "WattHash", ContextMenuStrip = menu, Visible = true };
         _icon.DoubleClick += (_, _) => show();
     }
 
@@ -50,5 +51,6 @@ internal sealed class TrayController : IDisposable
         _icon.Visible = false;
         _icon.ContextMenuStrip?.Dispose();
         _icon.Dispose();
+        _image.Dispose();
     }
 }

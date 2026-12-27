@@ -23,7 +23,6 @@ internal sealed partial class SettingsForm : Form
     private readonly ILog _log;
     private readonly string _appFolder;
     private readonly Action<string> _open;
-    private readonly Action<string> _toClipboard;
     private readonly ICountryCostModel _costModel = new FinlandCostModel();
     private readonly HashSet<TextBox> _invalid = [];
     private readonly Button _ok = new() { Text = "OK", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(80, 0) };
@@ -67,15 +66,13 @@ internal sealed partial class SettingsForm : Form
 
     // About
     private readonly Font _titleFont = new(Control.DefaultFont.FontFamily, Control.DefaultFont.SizeInPoints * 2, FontStyle.Bold);
-    private readonly Font _headingFont = new(Control.DefaultFont, FontStyle.Bold);
     private readonly Image _gitHubMark = AboutInfo.GitHubMark();
-    private readonly Label _donationHint = new() { Text = "Click an address to copy it.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(8, 0, 0, 0) };
+    private readonly Image _mailIcon = AboutInfo.MailIcon();
 
     /// <param name="appFolder">The folder WattHash keeps its files in, for "Open app folder".</param>
     /// <param name="open">Opens a link or folder; <see cref="ShellOpen.Open"/> unless a test replaces it.</param>
-    /// <param name="toClipboard">Puts text on the clipboard; Windows' own unless a test replaces it.</param>
     public SettingsForm(AppSettings copy, PriceSeries prices, SnapshotStore snapshots, MiningController controller, ILog log,
-        string appFolder, Action<string>? open = null, Action<string>? toClipboard = null)
+        string appFolder, Action<string>? open = null)
     {
         _edit = copy;
         _prices = prices;
@@ -84,14 +81,13 @@ internal sealed partial class SettingsForm : Form
         _log = log;
         _appFolder = appFolder;
         _open = open ?? ShellOpen.Open;
-        _toClipboard = toClipboard ?? (text => Clipboard.SetDataObject(text, copy: true, retryTimes: 5, retryDelay: 100));
 
         // Sizes below are at 96 DPI. The form scales them to the display on its first layout (spec §7.9), so that waits until all is in place.
         SuspendLayout();
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "WattHash settings";
-        Icon = SystemIcons.Application;
+        Icon = Branding.AppIcon;
         FormBorderStyle = FormBorderStyle.Sizable;
         SizeGripStyle = SizeGripStyle.Show;
         MaximizeBox = false;
@@ -137,8 +133,8 @@ internal sealed partial class SettingsForm : Form
         if (disposing)
         {
             _titleFont.Dispose();
-            _headingFont.Dispose();
             _gitHubMark.Dispose();
+            _mailIcon.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -599,27 +595,29 @@ internal sealed partial class SettingsForm : Form
     {
         var t = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
 
-        // The name; a logo takes its place later.
-        t.Controls.Add(new Label { Text = "WattHash", Font = _titleFont, AutoSize = true, Margin = new Padding(0) });
-        t.Controls.Add(new Label { Text = AboutInfo.CurrentVersionText, AutoSize = true, ForeColor = SystemColors.GrayText });
-        t.Controls.Add(new Label { Text = "Runs a crypto miner only while Nord Pool electricity is cheap. Currently optimized and tested only for Finland.", AutoSize = true, Margin = new Padding(0, 8, 0, 10) });
-
-        var icon = new PictureBox
+        var name = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
+        name.Controls.AddRange([
+            new Label { Text = "WattHash", Font = _titleFont, AutoSize = true, Margin = new Padding(0) },
+            new Label { Text = AboutInfo.CurrentVersionText, AutoSize = true, ForeColor = SystemColors.GrayText },
+        ]);
+        t.Controls.Add(Branding.WithLogo(64, name));
+        t.Controls.Add(new Label
         {
-            Image = _gitHubMark,
-            SizeMode = PictureBoxSizeMode.Zoom,
-            Size = new Size(32, 32),
-            Cursor = Cursors.Hand,
-            Margin = new Padding(0, 0, 8, 0),
-        };
-        icon.Click += (_, _) => Open(AboutInfo.RepoUrl);
+            Text = "Runs a console program, such as a crypto miner, only while Nord Pool electricity is cheap.\nCurrently optimized and tested only for Finland.",
+            AutoSize = true,
+            Margin = new Padding(0, 12, 0, 10),
+        });
+
         var links = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
         links.Controls.AddRange([
             Link("github.com/demus82/WattHash", AboutInfo.RepoUrl),
             Link("Report a problem", AboutInfo.IssuesUrl),
-            Flow(new Label { Text = "Contact:", AutoSize = true, Margin = new Padding(0) }, Link(AboutInfo.ContactEmail, AboutInfo.CurrentContactUrl)),
         ]);
-        t.Controls.Add(Flow(icon, links));
+        t.Controls.Add(Flow(IconLink(_gitHubMark, "GitHub", AboutInfo.RepoUrl), links));
+
+        var address = Link(AboutInfo.ContactEmail, AboutInfo.CurrentContactUrl);
+        address.Anchor = AnchorStyles.Left;   // centred beside its icon
+        t.Controls.Add(Flow(IconLink(_mailIcon, "Contact by e-mail", AboutInfo.CurrentContactUrl), address));
 
         t.Controls.Add(new Label
         {
@@ -629,56 +627,29 @@ internal sealed partial class SettingsForm : Form
         });
 
         t.Controls.Add(Flow(SmallButton("Open app folder", () => Open(_appFolder)), Unit("logs and settings, e.g. to attach a log to a report")));
-        AddDonations(t);
         return t;
     }
 
-    /// <summary>A gift, never a payment (the owner's wish, for Finnish tax law), and no limit on the coins; the README has the full text.</summary>
-    private void AddDonations(TableLayoutPanel t)
+    /// <summary>An icon that opens a link. All are the same width, so the texts beside them line up.</summary>
+    private PictureBox IconLink(Image image, string name, string url)
     {
-        var heading = Flow(new Label { Text = "Donations", Font = _headingFont, AutoSize = true, Margin = new Padding(0) }, _donationHint);
-        heading.Margin = new Padding(0, 14, 0, 0);
-        t.Controls.Add(heading);
-        t.Controls.Add(new Label
+        var icon = new PictureBox
         {
-            Text = "Completely optional: an unconditional personal gift, not payment for the software or any work, and with no right to features or support. "
-                + "Send only on the network named beside the address: a transfer can't be undone.",
-            AutoSize = true,
-            MaximumSize = new Size(700, 0),
-            Margin = new Padding(0, 4, 0, 4),
-        });
-
-        var table = Table(3);
-        table.Margin = new Padding(0);
-        foreach (var donation in AboutInfo.Donations)
-        {
-            table.Controls.Add(new Label { Text = donation.Network, AutoSize = true, Margin = new Padding(0, 0, 12, 3) });
-            table.Controls.Add(Link(donation.Address, () => CopyAddress(donation)));
-            table.Controls.Add(new Label { Text = donation.Accepts, AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(12, 0, 0, 3) });
-        }
-        t.Controls.Add(table);
+            Image = image,
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Size = new Size(32, 32),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 8, 0),
+            AccessibleName = name,
+        };
+        icon.Click += (_, _) => Open(url);
+        return icon;
     }
 
-    private void CopyAddress(DonationAddress donation)
-    {
-        try
-        {
-            _toClipboard(donation.Address);
-            _donationHint.Text = $"{donation.Network} address copied. Compare it after pasting.";
-        }
-        catch (Exception ex)
-        {
-            _log.Error("Could not copy a donation address", ex);
-            _donationHint.Text = "Could not copy: another program is using the clipboard. Try again.";
-        }
-    }
-
-    private LinkLabel Link(string text, string url) => Link(text, () => Open(url));
-
-    private static LinkLabel Link(string text, Action click)
+    private LinkLabel Link(string text, string url)
     {
         var link = new LinkLabel { Text = text, AutoSize = true, Margin = new Padding(0, 0, 0, 2) };
-        link.LinkClicked += (_, _) => click();
+        link.LinkClicked += (_, _) => Open(url);
         return link;
     }
 

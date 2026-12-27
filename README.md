@@ -1,27 +1,41 @@
-# WattHash
+# <img src="src/WattHash/Resources/logo.png" alt="" width="48" align="absmiddle"> WattHash
 
-Runs your crypto miner only while [Nord Pool](https://www.nordpoolgroup.com/en/) electricity is cheap, and puts your GPU back to your normal settings when mining stops.
+Runs a console program only while [Nord Pool](https://www.nordpoolgroup.com/en/) electricity is cheap. It works with pretty much any `program.exe --flags` you would start in a console window: a crypto miner, a distributed computing client, a long calculation that saves its progress.
 
 **Currently optimized and tested only for Finland:** the Finnish price zone, VAT and electricity tax.
 
-WattHash is a small Windows app. You give it a miner program, its flags and a price limit. It follows the Finnish 15-minute spot price and starts the miner when a long enough cheap spell is ahead (an hour by default). When the price rises it stops the miner and releases an NVIDIA GPU from whatever the miner left behind, so the card idles as usual while it waits. When you press Stop or exit, it restores the GPU settings you had before you pressed Start.
+WattHash is a small Windows app. You give it a program, its flags (command-line arguments) and a price limit. It follows the Finnish 15-minute spot price, starts the program when a long enough cheap spell is ahead (an hour by default) and stops it when the price rises.
+
+It was made for crypto mining and has been tested with miners, so it also looks after the GPU. While it waits, an NVIDIA card is released from whatever the program left behind and idles as usual. When you press Stop or exit, WattHash restores the GPU settings you had before you pressed Start.
+
+The app and the rest of this page say *miner* for the program you schedule, whatever it is. See [Which programs work](#which-programs-work).
 
 ## What it does
 
-- Starts and stops any `program.exe --flags` style miner by the total electricity price (spot + VAT + electricity tax + transfer fee + your retailer's margin).
-- Keeps several miner profiles. If a miner update moves the program, it warns you and lets you browse for the new one without touching the flags.
+- Starts and stops any `program.exe --flags` style console program by the total electricity price (spot + VAT + electricity tax + transfer fee + your retailer's margin).
+- Keeps several profiles, each with its own program and flags. If an update moves the program, it warns you and lets you browse for the new one without touching the flags.
 - Restarts a crashed miner, or one that couldn't be launched, after 10 seconds. After 3 failures within 10 minutes it gives up and waits for you.
 - Never touches the GPU until you press Start. After Start, whenever the miner stops, the GPU is released from what the miner left behind (clock locks, power limit, core offset) and idles as usual. Stop and Exit restore your settings, optionally by re-applying an MSI Afterburner profile, and you can have that profile re-applied at every pause too.
 - Fetches prices from free public sources, with fallbacks. No accounts or API keys.
 - Shows the current price, the next 15 minutes, the next hour's average, the next cheap window and the session's runtime and downtime.
 - Uses almost no CPU and no GPU while it waits. It never keeps the PC awake and never starts with Windows: you launch it, and nothing mines until you press Start.
 
+## Which programs work
+
+Any Windows `.exe` that runs in a console window and takes its settings as arguments. A few things to know if yours isn't a miner:
+
+- **It should run until it is stopped.** WattHash can't tell "finished" from "crashed": a program that ends by itself while electricity is cheap is started again after 10 seconds, and after 3 exits within 10 minutes WattHash gives up. A job that ends should be one you can safely run again.
+- **It should cope with being stopped at any time.** WattHash sends Ctrl+C and gives the program time to finish (the **Stop timeout** in **Settings → General**), then terminates it. A program without a console can't receive Ctrl+C and is terminated at once. The next cheap spell starts it from the beginning with the same flags, so it has to save its own progress.
+- **Its file name should be its own.** WattHash takes any running program with the same file name for another copy of yours, and won't start next to it. With a shared one such as `python.exe`, it offers to stop *every* running `python.exe`.
+- **It runs as administrator**, like WattHash itself.
+- **The GPU steps still run.** If you have an NVIDIA card, WattHash resets its clock locks and puts back the power limit and core offset around every start and stop, even if your program doesn't use the GPU. See [GPU release and restore](#gpu-release-and-restore).
+
 ## Requirements
 
 - Windows 11, x64.
-- Administrator rights. WattHash asks for them (UAC) every time it starts, because miners need them to apply their overclocks, and the miner inherits them.
+- Administrator rights. WattHash asks for them (UAC) every time it starts, because miners need them to apply their overclocks, and the program it starts inherits them.
 - The [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) (x64), installed once for the whole PC. If it's missing, `WattHash.exe` says so and offers **Download it now**, which opens the right installer download.
-- For the GPU release and restore: an NVIDIA GPU and driver. Without one, WattHash still schedules the miner and runs your restore command, but it can't undo what a crashed miner leaves on the card.
+- For the GPU release and restore: an NVIDIA GPU and driver. Without one, WattHash still schedules your program and runs your restore command, but it can't undo what a crashed miner leaves on the card.
 
 ## Install and uninstall
 
@@ -33,14 +47,14 @@ Unzip it to a folder of its own and run `WattHash.exe`. Everything WattHash save
 
 1. Run `WattHash.exe` and approve the UAC prompt.
 2. If MSI Afterburner is installed, WattHash asks once whether to re-apply its Profile 1 when you press Stop or exit. Say Yes if Profile 1 holds your everyday GPU settings.
-3. Open **Settings → Profiles → Add**. Pick the miner program with **Browse…** and paste only its flags, for example:
+3. Open **Settings → Profiles → Add**. Pick the program with **Browse…** and paste only its flags, for example for a miner:
 
    ```
    --algorithm randomx --pool pool.example.com:3333 --wallet YOUR_WALLET_ADDRESS
    ```
 
    If you paste a whole line from a `.bat` file, WattHash warns that the flags start with a program name. **Remove it** takes the program off; nothing changes until you click it. It also warns when the flags span more than one line, for example the miner line plus `pause`: the miner gets one command line, so a line break would end up inside the last flag. **Join into one line** puts them on one line, and you delete anything that isn't a flag.
-4. In **Settings → General**, set the **price threshold**: the highest total price, in c/kWh, at which you want to mine. Add your transfer fee and your retailer's margin from your bill if you want them counted.
+4. In **Settings → General**, set the **price threshold**: the highest total price, in c/kWh, at which the program may run. Add your transfer fee and your retailer's margin from your bill if you want them counted.
 5. Press **Start**.
 
 Closing the window with X hides it to the tray. Use **Exit** (button or tray menu) to quit.
@@ -162,20 +176,11 @@ dotnet build WattHash.slnx
 
 `publish.ps1` writes `WattHash-<version>-win-x64.zip` (needs the .NET 10 Desktop Runtime) into `artifacts/`. It doesn't unpack anything to `%TEMP%` at run time.
 
-## Donations
+## How to support
 
-WattHash is a free, open-source personal hobby project. Donations are completely optional and are never needed to get, use or modify it.
+The best way to support WattHash is to use it, test it, tell others about it and contribute to it with code or [bug reports](https://github.com/demus82/WattHash/issues).
 
-Anything sent to the addresses below is accepted only as an **unconditional personal gift**. It is not payment for the software or for any work, done or to come. It creates no contract or obligation, and it gives no right to features, bug fixes, support or public recognition.
-
-| Network | Protocol | Address |
-|---|---|---|
-| Ethereum and compatible networks (EVM), such as BNB Smart Chain, Polygon, Arbitrum and Base | The network's own coin, and ERC-20 / BEP-20 tokens | `0xC43130668bC0862575D4E08414568dA0A0c70538` |
-| Bitcoin | BTC on the Bitcoin network (native SegWit) | `bc1qgvmwn5mpedktvykt8ryhcecqzqytmvw3rz3fl6` |
-| Solana | SOL, and SPL tokens | `BRi2PfCvFtWoEA6aNSfxqZnnrqs4x6j8y1kphcC97JCD` |
-| TRON | TRX, and TRC-20 tokens | `TKSDaqgqNzBYnLeBqLiBAEWKthq6F4sKUn` |
-
-Any coin or token of the listed protocol is fine. What matters is the network: the one you choose in your wallet must be the one next to the address, because many coins (USDT, for example) exist on several. Check the network and the address before you send: a blockchain transfer can't be undone, and what is sent on the wrong network can be lost. The same addresses are in **Settings → About**, where a click copies one.
+If you want to support the project in some other way, please contact me: [watthash.salute816@passinbox.com](mailto:watthash.salute816@passinbox.com).
 
 ## Disclaimer
 

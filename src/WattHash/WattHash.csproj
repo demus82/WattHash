@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Resources\WattHash.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <RootNamespace>WattHash</RootNamespace>
     <!-- No re-JIT of methods the 1 s UI timer keeps calling: tiering grew private memory by about 6 MB in two minutes (spec §7.10). -->
@@ -20,6 +21,9 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\github-mark.png" LogicalName="WattHash.github-mark.png" />
+    <EmbeddedResource Include="Resources\mail.png" LogicalName="WattHash.mail.png" />
+    <EmbeddedResource Include="Resources\logo.png" LogicalName="WattHash.logo.png" />
+    <EmbeddedResource Include="Resources\WattHash.ico" LogicalName="WattHash.WattHash.ico" />
   </ItemGroup>
 
 </Project>

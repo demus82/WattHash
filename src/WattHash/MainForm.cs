@@ -19,7 +19,7 @@ internal sealed class MainForm : Form
     private bool? _paintedMinerRunning;
     private DateTimeOffset? _paintedSlotUtc;
 
-    private readonly ComboBox _profile = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, DisplayMember = nameof(MinerProfile.Name) };
+    private readonly ComboBox _profile = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, Anchor = AnchorStyles.Left, DisplayMember = nameof(MinerProfile.Name) };
     private readonly StatusPanel _panel = new();
     private readonly Button _start = NewButton("Start");
     private readonly Button _stop = NewButton("Stop");
@@ -40,7 +40,7 @@ internal sealed class MainForm : Form
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
         Text = "WattHash";
-        Icon = SystemIcons.Application;
+        Icon = Branding.AppIcon;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         AutoSize = true;
@@ -385,12 +385,12 @@ internal sealed class MainForm : Form
 
     private void BuildLayout()
     {
-        var title = new Label { Text = "WattHash", AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.3f, FontStyle.Bold), Anchor = AnchorStyles.Left };
+        var title = new Label { Text = "WattHash", AutoSize = true, Font = new Font(Font.FontFamily, Font.Size * 1.3f, FontStyle.Bold) };
         var header = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10) };
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        header.Controls.Add(title, 0, 0);
+        header.Controls.Add(Branding.WithLogo(40, title), 0, 0);
         header.Controls.Add(new Label { Text = "Profile:", AutoSize = true, Anchor = AnchorStyles.Right }, 1, 0);
         header.Controls.Add(_profile, 2, 0);
 
