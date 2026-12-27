@@ -8,6 +8,6 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Version>0.1.0</Version>
     <Authors>WattHash contributors</Authors>
-    <Copyright>Copyright (c) 2026 WattHash contributors</Copyright>
+    <Copyright>Copyright (c) 2026 Denis Mustonen &amp; WattHash contributors</Copyright>
   </PropertyGroup>
 </Project>
